@@ -426,6 +426,110 @@ class Yahoo:
         except Exception:
             return None
 
+    @staticmethod
+    def _raison(e):
+        """Motif d'un echec, lisible a l'ecran. Le texte brut de requests contient l'adresse appelee, jeton Yahoo
+        compris : il ne doit partir ni dans la base ni dans la page publique."""
+        code = getattr(getattr(e, 'response', None), 'status_code', None)
+        if code:
+            return f'HTTP {code}'
+        t = str(e)
+        technique = any(x in t.lower() for x in ('://', 'crumb=', 'host=', 'yahoo.com'))
+        return type(e).__name__ if (technique or not t) else f'{type(e).__name__} : {t}'[:160]
+
+    # --- Series de SECOURS (panne constatee le 10/12/2026) : Yahoo a cesse de publier le chiffre d'affaires
+    # total et le nombre moyen d'actions diluees, pour tous les titres. Les deux se reconstituent a partir de
+    # ce qui reste. Si Yahoo les republie, ces methodes ne servent plus a rien et ne sont pas appelees.
+    @staticmethod
+    def _ca_secours(dated):
+        """Chiffre d'affaires par exercice [(date, valeur)] sans la serie annualTotalRevenue."""
+        par = lambda k: dict(dated.get(k) or [])
+        # Marge brute + cout des ventes = chiffre d'affaires total, par definition. annualOperatingRevenue seul ne
+        # suffit PAS : egal chez GOOGL ou NVDA, il est faux chez Cintas (-23 %), Visa (+29 %, avant ristournes) ou
+        # Novo Nordisk (+136 %). Il ne sert que pour les societes sans marge brute (banques, assureurs), ou il etait
+        # bien ce que Yahoo publiait comme chiffre d'affaires (verifie sur NU : 52,9 %/an avant comme apres).
+        mb, cv, op = par('annualGrossProfit'), par('annualCostOfRevenue'), par('annualOperatingRevenue')
+        ca = {d: mb[d] + cv[d] for d in mb if d in cv}
+        if len(ca) < 2 and len(op) >= len(ca):
+            return sorted(op.items())
+        # Le cout des ventes a parfois un exercice de retard (Arista 2025) : on complete avec les revenus
+        # operationnels, a condition que les deux coincident sur tous les exercices communs.
+        communs = [d for d in ca if op.get(d)]
+        if len(communs) >= 2 and all(abs(ca[d] / op[d] - 1) <= 0.01 for d in communs):
+            ca.update({d: v for d, v in op.items() if d not in ca and d > min(ca)})
+        return sorted(ca.items())
+
+    @staticmethod
+    def _actions_secours(dated):
+        """Actions en FIN d'exercice [(date, nombre)] sans la moyenne diluee annualDilutedAverageShares."""
+        act = [(d, v) for d, v in (dated.get('annualOrdinarySharesNumber') or []) if v and v > 0]
+        emises = dict(dated.get('annualShareIssued') or [])
+        # Changement de definition apres le premier exercice (Lilly : 950 M, actions detenues par la societe
+        # comprises, puis 899 M sans elles) : ce n'est pas un rachat, on ecarte ce premier point. Signature : il est
+        # egal aux actions emises, puis une chute de plus de 4 % et une part qui ne bouge plus.
+        if len(act) >= 3 and all(emises.get(d) for d, _ in act[:3]):
+            r0, r1, r2 = (v / emises[d] for d, v in act[:3])
+            if abs(r0 - 1) < 0.005 and act[1][1] / act[0][1] < 0.96 and r1 < 0.97 and abs(r2 - r1) < 0.005:
+                act = act[1:]
+        return act
+
+    def _actions_par_cote(self, symbol, derniere, date, fin_ccy):
+        """Nombre d'actions au bilan pour UNE action cotee : 5 pour TSM (certificat americain), 1/8 quand une
+        division recente n'est pas encore repercutee (SNDK), 1 pour presque tout le monde. None si Yahoo ne donne pas
+        le nombre actuel : calage IMPOSSIBLE, a ne pas confondre avec inutile (BPA de TSM faux d'un facteur 5)."""
+        brut = lambda v: v.get('raw') if isinstance(v, dict) else v
+        refs, division, cours_ccy = [], None, None
+        for essai in (1, 2):
+            try:
+                j = self._get(f'{BASE}/v10/finance/quoteSummary/{symbol}?modules=defaultKeyStatistics,price')
+                r = ((j.get('quoteSummary') or {}).get('result') or [{}])[0]
+                ks = r.get('defaultKeyStatistics') or {}
+                refs = [v for v in (brut(ks.get('impliedSharesOutstanding')), brut(ks.get('sharesOutstanding'))) if v and v > 0]
+                division, cours_ccy = brut(ks.get('lastSplitDate')), (r.get('price') or {}).get('currency')
+                break
+            except Exception as e:
+                print(f"  [historique] {symbol} : nombre d'actions actuel indisponible, essai {essai} ({self._raison(e)})")
+                time.sleep(self.pause)
+        if not refs:
+            return None
+        # Deux references (toutes classes confondues, puis classe cotee), car l'une des deux trompe chez les societes
+        # a plusieurs classes : la classe cotee en ignore une partie (GOOGL), le total en compte une qui ne touche
+        # pas le resultat net publie (IBKR).
+        if any(0.8 < derniere / v < 1.25 for v in refs):
+            return 1.0
+        k = derniere / refs[0]
+        # Beaucoup plus d'actions aujourd'hui qu'a la cloture : soit une division depuis (SNDK), soit un certificat
+        # (comptes dans une autre devise), soit Berkshire (actions A contre B, 1/1500). Sinon la societe a vraiment
+        # emis des actions, par exemple pour une fusion (Waters 2026) : les exercices passes ne changent pas.
+        if 0.05 < k < 1 and (cours_ccy or '').upper() == (fin_ccy or '').upper():
+            cloture = calendar.timegm(_dt.datetime.strptime(date[:10], '%Y-%m-%d').timetuple())
+            if not division or division <= cloture:
+                return 1.0
+        return k
+
+    def _completer_series(self, symbol, series, dated, fin_ccy):
+        """Range les series de secours sous les cles habituelles : toute la suite du calcul est inchangee.
+        Renvoie True si le BPA repose sur les actions de fin d'exercice et non sur la moyenne."""
+        if len(series.get('annualTotalRevenue') or []) < 2:
+            ca = self._ca_secours(dated)
+            if len(ca) > len(series.get('annualTotalRevenue') or []):
+                dated['annualTotalRevenue'], series['annualTotalRevenue'] = ca, [v for _, v in ca]
+        if len(series.get('annualDilutedAverageShares') or []) >= 2:
+            return False
+        act = self._actions_secours(dated)
+        if not act:
+            return False
+        series['annualDilutedAverageShares'] = [v for _, v in act]   # variation en % : insensible au calage
+        dated.pop('annualDilutedAverageShares', None)
+        k = self._actions_par_cote(symbol, act[-1][1], act[-1][0], fin_ccy)
+        if k is None:
+            return False                                             # ni BPA ni PER, plutot que des faux
+        # Exercices anterieurs au premier nombre connu (scission, introduction en bourse) : on leur prete ce premier
+        # nombre, comme le fait la societe dans ses comptes (SNDK avant sa scission).
+        avant = sorted({d for d, _ in (dated.get('annualNetIncome') or []) if d < act[0][0]})
+        dated['annualDilutedAverageShares'] = [(d, v / k) for d, v in [(d, act[0][1]) for d in avant] + act]
+        return True
+
     # --- Croissance REGULIERE (methode DK) : CAGR annualise du CA et du FCF + rachats d'actions ---
     def fundamentals_history(self, symbol):
         """Via l'historique annuel (fundamentals-timeseries, ~4-5 ans) :
@@ -433,15 +537,24 @@ class Yahoo:
           - fcfCagr  : croissance annualisee du free cash-flow
           - sharesChange / buyback : variation du nombre d'actions (baisse = rachats reguliers, DK)
           - roic / roicApprox : rendement du capital investi (ratio n°1 DK) = EBIT*(1-impot)/capital investi
-        None si l'historique est indisponible."""
+          - hist    : le detail par exercice (graphiques du dashboard)
+          - histErr : a la place de hist, la RAISON de son absence (affichee par le dashboard)"""
         try:
             types = ('annualTotalRevenue,annualFreeCashFlow,annualDilutedAverageShares,'
                      'annualEBIT,trailingEBIT,annualTaxRateForCalcs,trailingTaxRateForCalcs,'
                      'annualInvestedCapital,annualTotalDebt,annualStockholdersEquity,'
-                     'annualCashAndCashEquivalents,annualNetIncome')
+                     'annualCashAndCashEquivalents,annualNetIncome,'
+                     'annualGrossProfit,annualCostOfRevenue,annualOperatingRevenue,annualOrdinarySharesNumber,'
+                     'annualShareIssued')
             url = (f'{BASE}/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}'
                    f'?symbol={symbol}&type={types}&period1=1104537600&period2=1893456000')
-            j = self._get(url)
+            try:
+                j = self._get(url)
+            except Exception as e:
+                refus = getattr(getattr(e, 'response', None), 'status_code', None)
+                raison = ('Yahoo a refusé la demande' if refus else "Yahoo n'a pas répondu") + f' ({self._raison(e)})'
+                print(f'  [historique] {symbol} : {raison}')
+                return {'histErr': raison}
             res = (j.get('timeseries') or {}).get('result') or []
             series, dated = {}, {}
             fin_ccy = None                                   # devise des comptes publies (KRW, TWD, DKK...)
@@ -458,6 +571,13 @@ class Yahoo:
                         series[k] = [val for _, val in vals]
                         dated[k] = vals                          # dates gardees pour TOUTES les series :
                                                                  # P/E moyen historique + historique annuel (dashboard)
+
+            actions_fin = False                              # True = actions de FIN d'exercice, pas la moyenne
+            if dated:
+                try:
+                    actions_fin = self._completer_series(symbol, series, dated, fin_ccy)
+                except Exception as e:                       # les autres series (ROIC, FCF...) restent valables
+                    print(f'  [historique] {symbol} : series de secours en échec ({self._raison(e)})')
 
             def last(key):
                 s = series.get(key)
@@ -511,25 +631,33 @@ class Yahoo:
             try:
                 ni_d = dated.get('annualNetIncome') or []
                 sh_map = {d: v for d, v in (dated.get('annualDilutedAverageShares') or [])}
+                # px et px_ccy existent TOUJOURS, meme sans cours : l'historique annuel plus bas s'en sert. Definis
+                # seulement quand le nombre d'actions etait connu, ils ont fait perdre tout l'historique (ROIC et
+                # FCF compris) de tous les titres en decembre 2026, sans un mot dans le journal.
+                px, px_ccy = [], None
                 if ni_d and sh_map:
-                    jc = self._get(f'{BASE}/v8/finance/chart/{symbol}?range=6y&interval=1mo')
-                    r0 = ((jc.get('chart') or {}).get('result') or [{}])[0]
-                    px_ccy = (r0.get('meta') or {}).get('currency')
-                    ts = r0.get('timestamp') or []
-                    cl = ((r0.get('indicators') or {}).get('quote') or [{}])[0].get('close') or []
-                    px = [(t, c) for t, c in zip(ts, cl)
-                          if isinstance(t, int) and isinstance(c, (int, float)) and c > 0]
+                    try:
+                        jc = self._get(f'{BASE}/v8/finance/chart/{symbol}?range=6y&interval=1mo')
+                        r0 = ((jc.get('chart') or {}).get('result') or [{}])[0]
+                        px_ccy = (r0.get('meta') or {}).get('currency')
+                        ts = r0.get('timestamp') or []
+                        cl = ((r0.get('indicators') or {}).get('quote') or [{}])[0].get('close') or []
+                        px = [(t, c) for t, c in zip(ts, cl)
+                              if isinstance(t, int) and isinstance(c, (int, float)) and c > 0]
+                    except Exception as e:
+                        print(f'  [historique] {symbol} : cours mensuels indisponibles, pas de PER ({self._raison(e)})')
 
-                    def price_at(datestr):
-                        if not datestr or not px:
-                            return None
-                        try:
-                            target = calendar.timegm(_dt.datetime.strptime(datestr[:10], '%Y-%m-%d').timetuple())
-                        except Exception:
-                            return None
-                        best = min(px, key=lambda tc: abs(tc[0] - target))
-                        return best[1] if abs(best[0] - target) <= 70 * 86400 else None   # cloture mensuelle a < ~70 j
+                def price_at(datestr):
+                    if not datestr or not px:
+                        return None
+                    try:
+                        target = calendar.timegm(_dt.datetime.strptime(datestr[:10], '%Y-%m-%d').timetuple())
+                    except Exception:
+                        return None
+                    best = min(px, key=lambda tc: abs(tc[0] - target))
+                    return best[1] if abs(best[0] - target) <= 70 * 86400 else None   # cloture mensuelle a < ~70 j
 
+                if px:
                     pes = []
                     for d, ni in ni_d:
                         sh = sh_map.get(d)
@@ -620,11 +748,17 @@ class Yahoo:
                     if any(v is not None for k in ('revenue', 'fcf', 'roic', 'eps') for v in h[k]):
                         out['hist'] = {k: v for k, v in h.items()
                                        if k in ('years', 'ends', 'ccy') or any(x is not None for x in v)}
-            except Exception:
-                pass
-            return out or None
-        except Exception:
-            return None
+                        if actions_fin and 'eps' in out['hist']:
+                            out['hist']['sharesSrc'] = 'fin'     # BPA et PER sur les actions de fin d'exercice
+                if 'hist' not in out:
+                    out['histErr'] = 'Yahoo ne publie aucun compte annuel pour ce titre'
+            except Exception as e:
+                out['histErr'] = f'calcul en échec ({self._raison(e)})'
+                print(f'  [historique] {symbol} : {out["histErr"]}')
+            return out
+        except Exception as e:
+            print(f'  [historique] {symbol} : calcul en échec ({self._raison(e)})')
+            return {'histErr': f'calcul en échec ({self._raison(e)})'}
 
     def analyst_growth(self, symbol):
         """Croissance ANALYSTE prospective pour piloter le DCF : croissance du CHIFFRE D'AFFAIRES estimee

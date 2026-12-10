@@ -236,6 +236,7 @@ def rate_universe(universe, cfg=QUALITY_CONFIG):
                 'divStreak': t.get('divStreak'), 'divCagr': t.get('divCagr'), 'divGrowing': t.get('divGrowing'),
                 'website': t.get('website'), 'country': t.get('country'),
                 'hist': t.get('hist'),   # historique annuel (CA, FCF, ROIC, BPA, PER) : graphiques en barres du dashboard
+                'histErr': t.get('histErr'),   # raison de son absence, affichee a la place des graphiques
             },
         })
 

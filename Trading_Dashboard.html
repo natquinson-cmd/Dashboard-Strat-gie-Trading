@@ -11904,7 +11904,13 @@ function scrShowHistCard(sym, metric) {
 
   if (!h || !Array.isArray(h.years) || !h.years.length) {
     card.appendChild(scrEl('div', { style: 'background:#fff8e6;border:1px solid #f0d9a0;border-radius:10px;padding:10px 12px;font-size:0.76rem;color:#8a6d1f;line-height:1.5',
-      text: "Historique annuel pas encore collecté pour ce titre. Le VPS l'enregistre lors de son passage quotidien : il apparaîtra au prochain run du screener." }));
+      // m.histErr = la raison donnée par le VPS (yahoo.py). Ne JAMAIS promettre « au prochain run » : début
+      // décembre 2026 ce message l'a répété chaque jour alors que le VPS passait et que la collecte échouait.
+      text: 'Historique annuel indisponible pour ce titre. ' + (m.histErr
+        ? ('Le VPS est bien passé, mais : ' + m.histErr + '.')
+        : (m.roic != null || m.trailingPE != null
+          ? "Le VPS est bien passé, mais n'a pas enregistré d'historique ni indiqué de raison."
+          : "Ce titre n'est ni dans le classement du screener ni dans les positions analysées par le VPS.")) }));
   } else {
     const pct = (v) => (v >= 0 ? '' : '') + (v * 100).toFixed(0) + '%';
     // Montants publies dans la devise des comptes (KRW pour SK Hynix, TWD pour TSM...) : convertis dans la
@@ -11957,6 +11963,7 @@ function scrShowHistCard(sym, metric) {
           color: '#7c3aed', height: 150 }));
       bloc('Bénéfice par action', (ccy !== 'USD' ? 'en ' + ccy : 'par exercice'),
         scrHistBars(h.years, h.eps || [], { fmt: (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2)), color: (v) => (v >= 0 ? '#1d9e74' : '#dd5f66'), height: 150 }));
+      if (h0.sharesSrc === 'fin') card.appendChild(scrEl('div', { text: "Bénéfice par action et PER calculés sur le nombre d'actions en fin d'exercice (Yahoo ne publie plus la moyenne de l'année) : écart le plus souvent inférieur à 3 %, jusqu'à 10 % quand la société rachète ou émet beaucoup d'actions.", style: 'font-size:0.68rem;color:#9aa7b4;margin:-4px 0 10px' }));
       if (ccy !== 'USD') card.appendChild(scrEl('div', { text: '💱 Comptes publiés en ' + ccy + ' : le bénéfice par action est laissé dans cette devise, le PER est calculé après conversion au taux de chaque clôture d’exercice.', style: 'font-size:0.68rem;color:#8a6d1f;background:#fff8e6;border:1px solid #f0d9a0;border-radius:8px;padding:5px 9px;margin:-4px 0 10px' }));
     }
   }
@@ -11980,6 +11987,8 @@ function scrFundaCells(m, sector, bd) {
   m = m || {};
   const g = '#c3ccd6';
   const cell = (txt, style) => scrEl('td', { text: txt, style: `padding:6px 8px;text-align:right;white-space:nowrap;${bd};${style || 'color:#42546a'}` });
+  // Tiret cliquable dès que le VPS a laissé un historique OU la raison de son absence.
+  const vide = (metric) => { const td = cell('–', `color:${g}`); return (m.hist || m.histErr) ? scrHistCell(td, m.symbol, metric) : td; };
   const rc = SCR_RATING_COL[m.rating];
   const note = (m.rating && rc)
     ? scrEl('td', { style: `padding:6px 8px;${bd}`, kids: [scrNoteChip(m)] })
@@ -11990,16 +11999,16 @@ function scrFundaCells(m, sector, bd) {
     const kids = [scrEl('span', { text: (m.roic * 100).toFixed(0) + '%' + (ap ? '~' : ''), style: `font-weight:700;color:${col}` })];
     if (m.roe != null) kids.push(scrEl('span', { text: 'ROE ' + (m.roe * 100).toFixed(0) + '%', style: 'font-size:0.62rem;color:#9aa7b4' }));
     roic = scrHistCell(scrEl('td', { style: `padding:6px 8px;text-align:right;white-space:nowrap;${bd}`, kids: [scrEl('div', { style: 'display:flex;flex-direction:column;align-items:flex-end;gap:1px', kids: kids })] }), m.symbol, 'roic');
-  } else roic = cell('–', `color:${g}`);
+  } else roic = vide('roic');
   const cr = m.revCagr, fc = m.fcfCagr;
   let croiss;
-  if (cr == null && fc == null) { croiss = cell('–', `color:${g}`); }
+  if (cr == null && fc == null) { croiss = vide('growth'); }
   else {
     const caKids = [scrEl('span', { text: cr == null ? '–' : (cr >= 0 ? '+' : '') + (cr * 100).toFixed(0) + '%', style: cr == null ? `color:${g}` : `font-weight:700;color:${cr >= 0.10 ? '#1d9e74' : '#dd5f66'}` })];
     if (fc != null) caKids.push(scrEl('span', { text: 'FCF ' + (fc >= 0 ? '+' : '') + (fc * 100).toFixed(0) + '%', style: `font-size:0.62rem;color:${fc >= 0.10 ? '#1d9e74' : (fc < 0 ? '#dd5f66' : '#9aa7b4')}` }));
     croiss = scrHistCell(scrEl('td', { attrs: { title: "Croissance annualisée ~" + (m.revYears || 4) + " ans : CA (grand) et free cash-flow (petit). DK veut CA ET FCF en hausse ≥ 10 %/an." }, style: `padding:6px 8px;text-align:right;white-space:nowrap;${bd}`, kids: [scrEl('div', { style: 'display:flex;flex-direction:column;align-items:flex-end;gap:1px', kids: caKids })] }), m.symbol, 'growth');
   }
-  const peg = (m.peg == null) ? cell('–', `color:${g}`)
+  const peg = (m.peg == null) ? vide('peg')
     : scrHistCell(cell(Number(m.peg).toFixed(2), 'color:#42546a'), m.symbol, 'peg');
   const nm = m.netMargin;
   const marge = cell(nm == null ? '–' : (nm * 100).toFixed(0) + '%', nm == null ? `color:${g}` : `color:${nm >= 0.20 ? '#1d9e74' : '#42546a'}`);
