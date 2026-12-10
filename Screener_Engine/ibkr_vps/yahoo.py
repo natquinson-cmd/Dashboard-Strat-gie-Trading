@@ -625,9 +625,8 @@ class Yahoo:
                     if ni:
                         out['roic'] = round(ni / ic, 4)          # EBIT indispo (ex financieres) -> approx
                         out['roicApprox'] = True
-            # P/E MOYEN historique (multiple de sortie du DCF facon Stock Unlock) : pour chaque exercice,
-            # BPA = resultat net / actions diluees, cours = cloture mensuelle a la date de cloture d'exercice,
-            # P/E = cours / BPA -> moyenne sur les annees dispo. Yahoo ne donne que ~4 ans (pas de fenetre 8-10 ans).
+            # PER par exercice : BPA = resultat net / actions, cours = cloture mensuelle a la date de cloture
+            # d'exercice, PER = cours / BPA. Le P/E MOYEN (plus bas) en est la moyenne.
             try:
                 ni_d = dated.get('annualNetIncome') or []
                 sh_map = {d: v for d, v in (dated.get('annualDilutedAverageShares') or [])}
@@ -657,26 +656,6 @@ class Yahoo:
                     best = min(px, key=lambda tc: abs(tc[0] - target))
                     return best[1] if abs(best[0] - target) <= 70 * 86400 else None   # cloture mensuelle a < ~70 j
 
-                if px:
-                    pes = []
-                    for d, ni in ni_d:
-                        sh = sh_map.get(d)
-                        if not sh or sh <= 0 or ni is None or ni <= 0:
-                            continue
-                        eps = ni / sh
-                        p = price_at(d)
-                        if p and eps > 0:
-                            pe = p / eps
-                            if 0 < pe < 200:                 # ecarte les P/E absurdes (BPA quasi nul)
-                                pes.append(pe)
-                    if len(pes) >= 2:
-                        avg = sum(pes) / len(pes)
-                        # garde anti-bug de DEVISE : pour un ADR, le benefice est en monnaie locale (TWD, CNY...)
-                        # alors que le cours est en USD -> P/E aberrant (< 3). On ne garde qu'un P/E moyen plausible.
-                        if 3.0 <= avg <= 150.0:
-                            out['avgPe'] = round(avg, 2)
-                            out['avgPeYears'] = len(pes)
-
                 # HISTORIQUE ANNUEL pour les graphiques du dashboard (clic sur ROIC / croissance / PEG).
                 # Aligne par exercice : une colonne par annee, valeur absente = None (le graphique saute
                 # la barre au lieu d'afficher un zero trompeur).
@@ -704,7 +683,8 @@ class Yahoo:
                             fx = [(t, c) for t, c in zip(rf.get('timestamp') or [],
                                                           ((rf.get('indicators') or {}).get('quote') or [{}])[0].get('close') or [])
                                   if isinstance(t, int) and isinstance(c, (int, float)) and c > 0]
-                        except Exception:
+                        except Exception as e:
+                            print(f'  [historique] {symbol} : taux {f}{p_base} indisponible, pas de PER ({self._raison(e)})')
                             fx = []
                         if not fx:
                             return lambda d: None                # pas de taux : pas de PER plutot qu'un PER faux
@@ -725,7 +705,7 @@ class Yahoo:
                     tax_y = col('annualTaxRateForCalcs')
                     debt_y, eq_y = col('annualTotalDebt'), col('annualStockholdersEquity')
                     cash_y = col('annualCashAndCashEquivalents')
-                    roic_y, eps_y, pe_y = [], [], []
+                    roic_y, eps_y, pe_y, pes = [], [], [], []
                     for i, d in enumerate(exos):
                         # capital investi : le poste dedie, sinon dette + capitaux propres - tresorerie
                         ic = ic_y[i]
@@ -741,7 +721,17 @@ class Yahoo:
                         p, k = price_at(d), fx_at(d)
                         eps_px = (eps * k) if (eps and k) else None     # BPA dans la devise du cours
                         pe = (p / eps_px) if (p and eps_px and eps_px > 0) else None
-                        pe_y.append(round(pe, 2) if (pe and 0 < pe < 200) else None)
+                        pe = pe if (pe and 0 < pe < 200) else None       # ecarte les P/E absurdes (BPA quasi nul)
+                        pe_y.append(round(pe, 2) if pe else None)
+                        if pe:
+                            pes.append(pe)
+                    # P/E MOYEN historique = multiple de sortie du DCF (facon Stock Unlock), sur les ~4 exercices que
+                    # donne Yahoo. C'est la moyenne des PER ci-dessus, donc dans la devise du COURS : calculee a part
+                    # et sans conversion jusqu'au 10/12/2026, elle donnait 46,4 pour ASML au lieu de 42,0 et rien pour
+                    # TSM. Les bornes ecartent une donnee Yahoo aberrante.
+                    if len(pes) >= 2 and 3.0 <= sum(pes) / len(pes) <= 150.0:
+                        out['avgPe'] = round(sum(pes) / len(pes), 2)
+                        out['avgPeYears'] = len(pes)
                     h = {'years': [d[:4] for d in exos], 'ends': [d[:7] for d in exos],   # mois de cloture
                          'revenue': rev_y, 'fcf': fcf_y,
                          'roic': roic_y, 'eps': eps_y, 'pe': pe_y, 'ccy': fin_ccy or 'USD'}

@@ -30,7 +30,8 @@ def ts(d):
 
 class Faux(Yahoo):
     """Yahoo sans reseau. series = {cle: {date: valeur}}, cours = {date: cloture}, fiche = quoteSummary."""
-    def __init__(self, series, cours=None, ccy='USD', ccy_cours='USD', fiche=None, panne=()):
+    def __init__(self, series, cours=None, ccy='USD', ccy_cours='USD', fiche=None, panne=(), taux=None):
+        self.taux = taux
         self.series, self.cours, self.ccy, self.ccy_cours = series, cours or {}, ccy, ccy_cours
         self.fiche, self.panne, self.appels, self.pause = fiche or {}, panne, [], 0
 
@@ -46,7 +47,7 @@ class Faux(Yahoo):
                                             for d, v in self.series.get(k, {}).items()]}
                 if k in self.series else {'meta': {'type': [k]}} for k in demandes]}}
         if '/chart/' in url:
-            pts = {d: 1 / 30.0 for d in self.cours} if '=X' in url else self.cours
+            pts = (self.taux or {d: 1 / 30.0 for d in self.cours}) if '=X' in url else self.cours
             return {'chart': {'result': [{'meta': {'currency': self.ccy_cours}, 'timestamp': [ts(d) for d in pts],
                                           'indicators': {'quote': [{'close': list(pts.values())}]}}]}}
         if 'quoteSummary' in url:
@@ -130,6 +131,7 @@ r, _ = lance(Faux(TSM, serie(D, [74.5, 104.0, 197.5, 303.9]), ccy='TWD',
 eps, pe = r.get('hist', {}).get('eps', []), r.get('hist', {}).get('pe', [])
 ok(len(eps) == 4 and proche(eps[0], 191.47) and proche(eps[3], 327.34), 'TSM : BPA par certificat (obtenu %s)' % eps)
 ok(len(pe) == 4 and 8 < pe[0] < 40, 'TSM : PER converti en dollars (obtenu %s)' % pe)
+ok(len(pe) == 4 and proche(r.get('avgPe'), sum(pe) / 4, 0.002), 'TSM : PER moyen = moyenne des exercices (obtenu %s)' % r.get('avgPe'))
 ok(r.get('sharesChange') == 0.0001 and r.get('buyback') is False, 'TSM : la variation des actions ignore le ratio du certificat')
 
 # 6. Division d'actions 8 pour 1 du 20/11/2026 pas encore repercutee par Yahoo, et deux exercices sans
@@ -170,6 +172,30 @@ r, _ = lance(Faux(TSM, serie(D, [74.5, 104.0, 197.5, 303.9]), ccy='TWD', panne=(
 h = r.get('hist', {})
 ok('eps' not in h and 'pe' not in h and 'avgPe' not in r and 'sharesSrc' not in h, 'calage impossible : pas de BPA plutot qu\'un faux (obtenu %s)' % h.get('eps'))
 ok('revenue' in h and r.get('sharesChange') == 0.0001, 'calage impossible : CA et variation des actions conserves')
+
+# 10 a. PER MOYEN dans la devise du cours. ASML publie en euros et cote en dollars : sans conversion la moyenne
+#     valait 46,37 alors que les quatre exercices affiches a cote donnent 42,02. C'est le multiple de sortie du DCF.
+ASML = {'annualNetIncome': serie(D, [5.6242e9, 7.839e9, 7.5716e9, 9.6094e9]),
+        'annualGrossProfit': serie(D, [10.7001e9, 14.1361e9, 14.492e9, 17.258e9]), 'annualCostOfRevenue': serie(D, [10.4733e9, 13.4224e9, 13.7709e9, 15.4093e9]),
+        'annualOrdinarySharesNumber': serie(D, [394589411, 393421721, 393283720, 385417665])}
+PX_ASML, F_ASML = serie(D, [660.84, 869.82, 739.31, 1423.0]), {'iso': 385417742, 'so': 385417742}
+EURUSD = serie(D, [1.0851, 1.0843, 1.0397, 1.1855])
+r, _ = lance(Faux(ASML, PX_ASML, ccy='EUR', fiche=F_ASML, taux=EURUSD))
+ok(proche(r.get('avgPe'), 42.02, 0.002), 'ASML : PER moyen converti en dollars (obtenu %s)' % r.get('avgPe'))
+ok(r.get('avgPeYears') == 4, 'ASML : PER moyen sur 4 exercices')
+r, sortie = lance(Faux(ASML, PX_ASML, ccy='EUR', fiche=F_ASML, panne=('=X',)), 'ASML')
+ok('avgPe' not in r and 'pe' not in r.get('hist', {}) and 'eps' in r.get('hist', {}), 'taux de change indisponible : pas de PER plutot qu\'un faux (obtenu %s)' % r.get('avgPe'))
+ok('ASML' in sortie and 'EURUSD' in sortie, 'taux de change indisponible : ecrit au journal')
+# Meme devise : rien ne change, et aucun taux n'est demande
+y = Faux(GOOGL, PX_GOOGL, fiche=F_GOOGL)
+r, _ = lance(y)
+ok(r.get('avgPe') == 23.55 and not any('=X?' in u for u in y.appels), 'comptes en dollars : PER moyen inchange (obtenu %s)' % r.get('avgPe'))
+# Londres : comptes en livres, cours en pence. La moyenne sortait 100 fois trop grande, donc etait ecartee.
+LSEG = {'annualNetIncome': serie(D, [1.303e9, 761e6, 685e6, 1.249e9]),
+        'annualGrossProfit': serie(D, [6.679e9, 7.236e9, 7.685e9, 8.233e9]), 'annualCostOfRevenue': serie(D, [1.064e9, 1.143e9, 1.173e9, 1.113e9]),
+        'annualOrdinarySharesNumber': serie(D, [554446680, 540030026, 529846727, 509009651])}
+r, _ = lance(Faux(LSEG, serie(D, [7406.0, 8942.0, 12035.0, 8122.0]), ccy='GBP', ccy_cours='GBp', fiche={'iso': 476424328, 'so': 476424328}))
+ok(proche(r.get('avgPe'), 55.29, 0.002), 'LSEG : PER moyen en pence (obtenu %s)' % r.get('avgPe'))
 
 # 10 bis. Fusion payee en actions apres la cloture (Waters, 59,5 -> 98,3 M), sans division : pas de calage.
 #     BPA dilue publie : 10,76 $
