@@ -1,0 +1,520 @@
+// =====================================================================
+// Ranges : consolidations et ouverture
+// ProRealCode Studio (Studio Only), dessiné sur le graphique des prix
+// Module 1 : consolidations détectées automatiquement (toute unité de temps)
+// Module 2 : range d'ouverture intraday, extensions 1x, 1,5x et 2x
+// Deux interrupteurs du tableau affichent ou masquent chaque module
+// =====================================================================
+DEFPARAM overlay = true
+DEFPARAM DRAWONLASTBARONLY = true
+
+// ---------- Paramètres : consolidations ----------
+input(cLen, 20, "Duree minimale du range (bougies)", int, minval = 5, maxval = 300, group = "Consolidations", tooltip = "Une consolidation dure au moins ce nombre de bougies")
+input(atrLen, 50, "Longueur de l'ATR", int, minval = 5, maxval = 500, group = "Consolidations")
+input(cMult, 3.0, "Largeur maximale (x ATR)", float, minval = 0.5, maxval = 20, step = 0.25, group = "Consolidations", tooltip = "Hauteur maximale de la zone, en multiples d'ATR")
+input(brkTol, 0.25, "Marge de cassure (x ATR)", float, minval = 0, maxval = 5, step = 0.05, group = "Consolidations", tooltip = "Une cassure exige une cloture hors de la zone plus cette marge")
+input(cMaxBoxes, 40, "Historique : nombre de ranges", int, minval = 1, maxval = 300, group = "Consolidations")
+input(showDur, 1, "Afficher la duree des 10 derniers ranges", bool, group = "Consolidations")
+
+// ---------- Paramètres : range d'ouverture ----------
+input(orStart, 153000, "Ouverture du range (HHMMSS)", int, minval = 0, maxval = 235959, group = "Range d'ouverture", tooltip = "Heure de la plateforme, par exemple 090000 pour le DAX")
+input(orMinutes, 15, "Longueur du range (minutes)", int, minval = 1, maxval = 720, group = "Range d'ouverture")
+input(orDays, 5, "Historique : nombre de jours", int, minval = 1, maxval = 60, group = "Range d'ouverture")
+
+// ---------- Couleurs adaptées au thème clair ou sombre ----------
+dk = IsDarkTheme
+// Texte principal et secondaire
+txC = 35 + 195 * dk
+mutC = 95 + 70 * dk
+// Fond, bordures et en-tête du tableau
+bgR = 250 - 232 * dk
+bgG = 251 - 229 * dk
+bgB = 253 - 223 * dk
+bdC = 215 - 155 * dk
+hdR = 224 - 187 * dk
+hdG = 232 - 180 * dk
+hdB = 247 - 161 * dk
+// Haussier (vert) et baissier (rouge)
+upR = 0
+upG = 150 + 50 * dk
+upB = 90 + 30 * dk
+dnR = 210 + 45 * dk
+dnG = 40 + 30 * dk
+dnB = 60 + 30 * dk
+// Range d'ouverture (cyan)
+roR = 0
+roG = 131 + 57 * dk
+roB = 143 + 69 * dk
+// Texte des pastilles colorées : foncé sur les teintes vives du thème sombre, blanc sur celles du thème clair
+bdT = 255 - 235 * dk
+// Opacité des remplissages
+fillA = 55 - 15 * dk
+
+// =====================================================================
+// MODULE 1 : CONSOLIDATIONS
+// =====================================================================
+ONCE inBox = 0
+ONCE nBox = 0
+ONCE lastEnd = -1
+ONCE lastDir = 0
+ONCE bTop = 0
+ONCE bBot = 0
+ONCE bStart = 0
+
+atrV = AverageTrueRange[atrLen](close)
+hh = highest[cLen](high)
+ll = lowest[cLen](low)
+
+// Range actif : prolongé tant que la clôture reste dans la marge de cassure
+IF inBox = 1 THEN
+   upLvl = bTop + brkTol * atrV
+   dnLvl = bBot - brkTol * atrV
+   bDir = 0
+   IF close > upLvl THEN
+      bDir = 1
+   ELSIF close < dnLvl THEN
+      bDir = -1
+   ENDIF
+   // Cassure : le range est archivé avec sa direction
+   IF bDir <> 0 THEN
+      $bxS[nBox] = bStart
+      $bxE[nBox] = barindex
+      $bxT[nBox] = bTop
+      $bxB[nBox] = bBot
+      $bxD[nBox] = bDir
+      IF bDir = 1 THEN
+         $bxA[nBox] = low - 0.6 * atrV
+      ELSE
+         $bxA[nBox] = high + 0.6 * atrV
+      ENDIF
+      nBox = nBox + 1
+      inBox = 0
+      lastEnd = barindex
+      lastDir = bDir
+   ENDIF
+ENDIF
+
+// Nouveau range : fenêtre étroite (en ATR) et sans chevauchement avec le précédent
+IF (inBox = 0) AND (barindex > atrLen + cLen) THEN
+   IF ((hh - ll) <= cMult * atrV) AND ((barindex - cLen + 1) > lastEnd) THEN
+      inBox = 1
+      bTop = hh
+      bBot = ll
+      bStart = barindex - cLen + 1
+   ENDIF
+ENDIF
+
+// Couleur thermique du range actif : bleu (récent), violet, orange (long)
+aAge = 0
+IF inBox = 1 THEN
+   aAge = barindex - bStart + 1
+   // 0 à l'ouverture du range (âge = cLen), 1 à partir de 3 x cLen
+   aHeat = MIN(1, MAX(0, (aAge - cLen) / (2 * cLen)))
+   IF aHeat < 0.5 THEN
+      f = aHeat * 2
+      aR = ROUND(64 + 104 * f)
+      aG = ROUND(156 - 71 * f)
+      aB = ROUND(255 - 8 * f)
+   ELSE
+      f = (aHeat - 0.5) * 2
+      aR = ROUND(168 + 87 * f)
+      aG = ROUND(85 + 55 * f)
+      aB = ROUND(247 - 217 * f)
+   ENDIF
+   // Texte lisible sur la couleur thermique : foncé si la teinte est claire
+   lumA = 0.299 * aR + 0.587 * aG + 0.114 * aB
+   aTx = 255
+   IF lumA > 125 THEN
+      aTx = 20
+   ENDIF
+   cW = bTop - bBot
+ELSE
+   // Hors range : largeur de la fenêtre testée
+   cW = hh - ll
+ENDIF
+
+// Largeur affichée : arrondi adapté à l'instrument
+IF cW >= 100 THEN
+   wPts = ROUND(cW * 10) / 10
+ELSIF cW >= 1 THEN
+   wPts = ROUND(cW * 100) / 100
+ELSE
+   wPts = ROUND(cW * 100000) / 100000
+ENDIF
+IF atrV > 0 THEN
+   wAtr = ROUND(cW / atrV * 10) / 10
+ELSE
+   wAtr = 0
+ENDIF
+
+// =====================================================================
+// MODULE 2 : RANGE D'OUVERTURE (INTRADAY)
+// =====================================================================
+ONCE nOr = 0
+// 0 = pas encore de range ce jour, 1 = en formation, 2 = terminé
+ONCE orState = 0
+// Bougies de première clôture au-dessus du haut et sous le bas du jour.
+// Variables normales : elles reprennent leur valeur précédente à chaque tick,
+// contrairement aux tableaux $, puis sont recopiées dans $orU et $orD.
+ONCE curU = 0
+ONCE curD = 0
+
+// Fenêtre convertie en secondes depuis minuit (débordement minutes et heures géré)
+sH = FLOOR(orStart / 10000)
+sM = FLOOR((orStart - sH * 10000) / 100)
+sS = orStart - sH * 10000 - sM * 100
+orBeg = sH * 3600 + sM * 60 + sS
+orFin = orBeg + orMinutes * 60
+barSec = OpenHour * 3600 + OpenMinute * 60 + OpenSecond
+inWin = (barSec >= orBeg AND barSec < orFin)
+
+// Durée d'une bougie : plus petit écart entre deux ouvertures sur 20 bougies
+IF barindex > 0 THEN
+   dT = OpenTimestamp - OpenTimestamp[1]
+ELSE
+   dT = 86400
+ENDIF
+barDur = lowest[20](dT)
+orOk = (barDur > 0 AND barDur <= orMinutes * 60)
+
+// Nouvelle journée : remise à zéro de l'état
+IF barindex > 0 THEN
+   IF OpenDate <> OpenDate[1] THEN
+      orState = 0
+   ENDIF
+ENDIF
+
+IF orOk = 1 THEN
+   IF inWin = 1 THEN
+      IF orState = 0 THEN
+         // Première bougie de la fenêtre : nouveau range d'ouverture
+         $orS[nOr] = barindex
+         $orX[nOr] = barindex
+         $orE[nOr] = barindex
+         $orH[nOr] = high
+         $orL[nOr] = low
+         $orU[nOr] = 0
+         $orD[nOr] = 0
+         curU = 0
+         curD = 0
+         nOr = nOr + 1
+         orState = 1
+      ELSIF orState = 1 THEN
+         // Bougies suivantes de la fenêtre : extrêmes mis à jour
+         k = nOr - 1
+         $orH[k] = MAX($orH[k], high)
+         $orL[k] = MIN($orL[k], low)
+         $orX[k] = barindex
+         $orE[k] = barindex
+      ENDIF
+   ELSIF orState >= 1 THEN
+      // Après la fenêtre : prolongation jusqu'à la dernière bougie du jour
+      k = nOr - 1
+      orState = 2
+      $orE[k] = barindex
+      // Première clôture au-dessus du haut ou sous le bas
+      IF (curU = 0) AND (close > $orH[k]) THEN
+         curU = barindex
+      ENDIF
+      IF (curD = 0) AND (close < $orL[k]) THEN
+         curD = barindex
+      ENDIF
+      // Recopie à chaque bougie : un tick provisoire est effacé par le suivant
+      $orU[k] = curU
+      $orD[k] = curD
+   ENDIF
+ENDIF
+
+// Largeur du range d'ouverture du jour
+rWp = 0
+IF (orState >= 1) AND (nOr > 0) THEN
+   k = nOr - 1
+   rWv = $orH[k] - $orL[k]
+   IF rWv >= 100 THEN
+      rWp = ROUND(rWv * 10) / 10
+   ELSIF rWv >= 1 THEN
+      rWp = ROUND(rWv * 100) / 100
+   ELSE
+      rWp = ROUND(rWv * 100000) / 100000
+   ENDIF
+ENDIF
+
+// =====================================================================
+// TABLEAU DE BORD (coin supérieur droit)
+// =====================================================================
+tb = DRAWTABLE(8, 2, topright) COLOURED(txC, txC, txC) FILLCOLOR(bgR, bgG, bgB, 235) BORDERCOLOR(bdC, bdC, bdC)
+
+// En-tête sur deux colonnes
+TABLEMERGE(tb, 0, 0, 1, 2)
+TABLECELL(tb, 0, 0, "Ranges : consolidations et ouverture") COLOURED(txC, txC, txC)
+TABLEBG(tb, 0, 0, hdR, hdG, hdB, 255)
+
+// Libellés
+TABLECELL(tb, 1, 0, "Marche") COLOURED(mutC, mutC, mutC)
+TABLECELL(tb, 2, 0, "Duree du range") COLOURED(mutC, mutC, mutC)
+TABLECELL(tb, 3, 0, "Largeur") COLOURED(mutC, mutC, mutC)
+TABLECELL(tb, 4, 0, "Range d'ouverture") COLOURED(mutC, mutC, mutC)
+TABLECELL(tb, 5, 0, "Prix / range d'ouverture") COLOURED(mutC, mutC, mutC)
+
+// Marché : range (couleur thermique) ou tendance (couleur de la dernière cassure)
+IF inBox = 1 THEN
+   TABLECELL(tb, 1, 1, "Range") COLOURED(aTx, aTx, aTx)
+   TABLEBG(tb, 1, 1, aR, aG, aB, 230)
+ELSE
+   TABLECELL(tb, 1, 1, "Tendance") COLOURED(bdT, bdT, bdT)
+   IF lastDir = 1 THEN
+      TABLEBG(tb, 1, 1, upR, upG, upB, 230)
+   ELSIF lastDir = -1 THEN
+      TABLEBG(tb, 1, 1, dnR, dnG, dnB, 230)
+   ELSE
+      TABLEBG(tb, 1, 1, 120, 126, 140, 230)
+   ENDIF
+ENDIF
+
+// Durée et largeur
+IF inBox = 1 THEN
+   TABLECELL(tb, 2, 1, "#aAge# bougies") COLOURED(txC, txC, txC)
+ELSE
+   TABLECELL(tb, 2, 1, "-") COLOURED(txC, txC, txC)
+ENDIF
+TABLECELL(tb, 3, 1, "#wPts# pts (#wAtr# ATR)") COLOURED(txC, txC, txC)
+
+// Range d'ouverture du jour
+IF orOk = 0 THEN
+   TABLECELL(tb, 4, 1, "UT trop grande") COLOURED(mutC, mutC, mutC)
+ELSIF orState = 2 THEN
+   TABLECELL(tb, 4, 1, "#rWp# pts") COLOURED(txC, txC, txC)
+ELSIF orState = 1 THEN
+   TABLECELL(tb, 4, 1, "En formation : #rWp# pts") COLOURED(txC, txC, txC)
+ELSE
+   TABLECELL(tb, 4, 1, "En attente") COLOURED(mutC, mutC, mutC)
+ENDIF
+
+// Position du prix par rapport au range d'ouverture
+IF (orOk = 1) AND (orState = 2) THEN
+   k = nOr - 1
+   IF close > $orH[k] THEN
+      TABLECELL(tb, 5, 1, "Au-dessus") COLOURED(bdT, bdT, bdT)
+      TABLEBG(tb, 5, 1, upR, upG, upB, 230)
+   ELSIF close < $orL[k] THEN
+      TABLECELL(tb, 5, 1, "En dessous") COLOURED(bdT, bdT, bdT)
+      TABLEBG(tb, 5, 1, dnR, dnG, dnB, 230)
+   ELSE
+      TABLECELL(tb, 5, 1, "Dans le range") COLOURED(bdT, bdT, bdT)
+      TABLEBG(tb, 5, 1, roR, roG, roB, 230)
+   ENDIF
+ELSIF (orOk = 1) AND (orState = 1) THEN
+   TABLECELL(tb, 5, 1, "En formation") COLOURED(txC, txC, txC)
+   TABLEBG(tb, 5, 1, bgR, bgG, bgB, 235)
+ELSE
+   TABLECELL(tb, 5, 1, "-") COLOURED(txC, txC, txC)
+   TABLEBG(tb, 5, 1, bgR, bgG, bgB, 235)
+ENDIF
+
+// Interrupteurs des modules : 0 au départ, donc modules affichés
+// (l'état est écrit dans la cellule voisine)
+TABLEBUTTON(tb, 6, 0, btnCons, "Consolidations", switch)
+consOn = (btnCons = 0)
+IF consOn = 1 THEN
+   TABLECELL(tb, 6, 1, "Actif") COLOURED(bdT, bdT, bdT)
+   TABLEBG(tb, 6, 1, upR, upG, upB, 200)
+ELSE
+   TABLECELL(tb, 6, 1, "Inactif") COLOURED(txC, txC, txC)
+   TABLEBG(tb, 6, 1, 128, 128, 128, 70)
+ENDIF
+TABLEBUTTON(tb, 7, 0, btnOr, "Range d'ouverture", switch)
+orOn = (btnOr = 0)
+IF orOn = 1 THEN
+   TABLECELL(tb, 7, 1, "Actif") COLOURED(bdT, bdT, bdT)
+   TABLEBG(tb, 7, 1, upR, upG, upB, 200)
+ELSE
+   TABLECELL(tb, 7, 1, "Inactif") COLOURED(txC, txC, txC)
+   TABLEBG(tb, 7, 1, 128, 128, 128, 70)
+ENDIF
+
+// =====================================================================
+// DESSINS (dernière bougie uniquement, à partir des tableaux $)
+// IsLastBarUpdate vaut 1 sur la dernière bougie, en temps réel comme
+// sur un instrument fermé. Si rien ne s'affiche, remplacer par IF 1 THEN
+// et baisser l'historique des ranges (par exemple 15).
+// =====================================================================
+IF IsLastBarUpdate THEN
+
+   // ----- Module 2 : ranges d'ouverture (dessinés en premier, en fond) -----
+   IF (orOn = 1) AND (nOr > 0) THEN
+      firstO = MAX(0, nOr - orDays)
+      nShowO = nOr - firstO
+      FOR j = firstO TO nOr - 1 DO
+         rS = $orS[j]
+         rX = $orX[j]
+         rE = $orE[j]
+         rH = $orH[j]
+         rL = $orL[j]
+         rW = rH - rL
+         rM = (rH + rL) / 2
+         // Bords à une demi-bougie : une fenêtre d'une seule bougie reste visible
+         xL = rS - 0.5
+         xW = rX + 0.5
+         xR = rE + 0.5
+         // Les journées anciennes s'estompent
+         fadeO = 0.5 + 0.5 * (j - firstO + 1) / nShowO
+         isLive = 0
+         IF (j = nOr - 1) AND (orState = 1) THEN
+            isLive = 1
+         ENDIF
+         IF isLive = 1 THEN
+            // Range en formation : fond léger et contour pointillé (quatre segments)
+            DRAWRECTANGLE(xL, rH, xR, rL) COLOURED(roR, roG, roB, 0) FILLCOLOR(roR, roG, roB, 25)
+            DRAWSEGMENT(xL, rH, xR, rH) COLOURED(roR, roG, roB, 220) STYLE(dottedline, 1)
+            DRAWSEGMENT(xL, rL, xR, rL) COLOURED(roR, roG, roB, 220) STYLE(dottedline, 1)
+            DRAWSEGMENT(xL, rH, xL, rL) COLOURED(roR, roG, roB, 220) STYLE(dottedline, 1)
+            DRAWSEGMENT(xR, rH, xR, rL) COLOURED(roR, roG, roB, 220) STYLE(dottedline, 1)
+         ELSE
+            aRo1 = ROUND(22 * fadeO)
+            aRo2 = ROUND(45 * fadeO)
+            aRoL = ROUND(230 * fadeO)
+            aExt1 = ROUND(190 * fadeO)
+            aExt2 = ROUND(140 * fadeO)
+            aExt3 = ROUND(100 * fadeO)
+            // Teinte de cassure : zone jusqu'à 1x la largeur
+            IF $orU[j] > 0 THEN
+               xU = $orU[j]
+               DRAWRECTANGLE(xU, rH, xR, rH + rW) COLOURED(upR, upG, upB, 0) FILLCOLOR(upR, upG, upB, aRo2)
+            ENDIF
+            IF $orD[j] > 0 THEN
+               xD = $orD[j]
+               DRAWRECTANGLE(xD, rL, xR, rL - rW) COLOURED(dnR, dnG, dnB, 0) FILLCOLOR(dnR, dnG, dnB, aRo2)
+            ENDIF
+            // Boîte de la journée, fenêtre d'ouverture plus marquée
+            DRAWRECTANGLE(xL, rH, xR, rL) COLOURED(roR, roG, roB, 0) FILLCOLOR(roR, roG, roB, aRo1)
+            DRAWRECTANGLE(xL, rH, xW, rL) COLOURED(roR, roG, roB, 0) FILLCOLOR(roR, roG, roB, aRo2)
+            DRAWSEGMENT(xL, rH, xR, rH) COLOURED(roR, roG, roB, aRoL) STYLE(line, 2)
+            DRAWSEGMENT(xL, rL, xR, rL) COLOURED(roR, roG, roB, aRoL) STYLE(line, 2)
+            DRAWSEGMENT(xL, rM, xR, rM) COLOURED(roR, roG, roB, aExt2) STYLE(dottedline2, 1)
+            // Extensions 1x, 1,5x et 2x au-dessus du haut et sous le bas
+            DRAWSEGMENT(rX, rH + rW, xR, rH + rW) COLOURED(upR, upG, upB, aExt1) STYLE(dottedline, 1)
+            DRAWSEGMENT(rX, rH + 1.5 * rW, xR, rH + 1.5 * rW) COLOURED(upR, upG, upB, aExt2) STYLE(dottedline, 1)
+            DRAWSEGMENT(rX, rH + 2 * rW, xR, rH + 2 * rW) COLOURED(upR, upG, upB, aExt3) STYLE(dottedline, 1)
+            DRAWSEGMENT(rX, rL - rW, xR, rL - rW) COLOURED(dnR, dnG, dnB, aExt1) STYLE(dottedline, 1)
+            DRAWSEGMENT(rX, rL - 1.5 * rW, xR, rL - 1.5 * rW) COLOURED(dnR, dnG, dnB, aExt2) STYLE(dottedline, 1)
+            DRAWSEGMENT(rX, rL - 2 * rW, xR, rL - 2 * rW) COLOURED(dnR, dnG, dnB, aExt3) STYLE(dottedline, 1)
+            // Repères des extensions sur le dernier range seulement
+            IF j = nOr - 1 THEN
+               DRAWTEXT("+1x", rX, rH + rW, SANSERIF, STANDARD, 8) COLOURED(upR, upG, upB)
+               DRAWTEXT("+1,5x", rX, rH + 1.5 * rW, SANSERIF, STANDARD, 8) COLOURED(upR, upG, upB)
+               DRAWTEXT("+2x", rX, rH + 2 * rW, SANSERIF, STANDARD, 8) COLOURED(upR, upG, upB)
+               DRAWTEXT("-1x", rX, rL - rW, SANSERIF, STANDARD, 8) COLOURED(dnR, dnG, dnB)
+               DRAWTEXT("-1,5x", rX, rL - 1.5 * rW, SANSERIF, STANDARD, 8) COLOURED(dnR, dnG, dnB)
+               DRAWTEXT("-2x", rX, rL - 2 * rW, SANSERIF, STANDARD, 8) COLOURED(dnR, dnG, dnB)
+            ENDIF
+         ENDIF
+      NEXT
+   ENDIF
+
+   // ----- Module 1 : ranges terminés -----
+   IF (consOn = 1) AND (nBox > 0) THEN
+      firstB = MAX(0, nBox - cMaxBoxes)
+      nShow = nBox - firstB
+      FOR i = firstB TO nBox - 1 DO
+         xs = $bxS[i]
+         xe = $bxE[i]
+         yT = $bxT[i]
+         yB = $bxB[i]
+         yA = $bxA[i]
+         yM = (yT + yB) / 2
+         bAge = xe - xs + 1
+         // Couleur thermique selon la durée : bleu à cLen bougies, orange à partir de 3 x cLen
+         heat = MIN(1, MAX(0, (bAge - cLen) / (2 * cLen)))
+         IF heat < 0.5 THEN
+            f = heat * 2
+            hR = ROUND(64 + 104 * f)
+            hG = ROUND(156 - 71 * f)
+            hB = ROUND(255 - 8 * f)
+         ELSE
+            f = (heat - 0.5) * 2
+            hR = ROUND(168 + 87 * f)
+            hG = ROUND(85 + 55 * f)
+            hB = ROUND(247 - 217 * f)
+         ENDIF
+         // Bords et lueur : vert si cassure haussière, rouge si baissière
+         IF $bxD[i] = 1 THEN
+            eR = upR
+            eG = upG
+            eB = upB
+         ELSE
+            eR = dnR
+            eG = dnG
+            eB = dnB
+         ENDIF
+         // Épaisseur de la lueur : 0,08 ATR au minimum, sinon 5 % de la hauteur du range
+         glB = MAX(0.08 * atrV, 0.05 * (yT - yB))
+         // Les ranges anciens s'estompent progressivement
+         fade = 0.45 + 0.55 * (i - firstB + 1) / nShow
+         aFill = ROUND(fillA * fade)
+         al1 = ROUND(20 * fade)
+         al2 = ROUND(45 * fade)
+         aLn = ROUND(230 * fade)
+         aMd = ROUND(170 * fade)
+         // Remplissage semi-transparent
+         DRAWRECTANGLE(xs, yT, xe, yB) COLOURED(hR, hG, hB, 0) FILLCOLOR(hR, hG, hB, aFill)
+         // Lueur des bords haut et bas : deux couches superposées
+         DRAWRECTANGLE(xs, yT + 2 * glB, xe, yT - 2 * glB) COLOURED(eR, eG, eB, 0) FILLCOLOR(eR, eG, eB, al1)
+         DRAWRECTANGLE(xs, yT + glB, xe, yT - glB) COLOURED(eR, eG, eB, 0) FILLCOLOR(eR, eG, eB, al2)
+         DRAWRECTANGLE(xs, yB + 2 * glB, xe, yB - 2 * glB) COLOURED(eR, eG, eB, 0) FILLCOLOR(eR, eG, eB, al1)
+         DRAWRECTANGLE(xs, yB + glB, xe, yB - glB) COLOURED(eR, eG, eB, 0) FILLCOLOR(eR, eG, eB, al2)
+         DRAWSEGMENT(xs, yT, xe, yT) COLOURED(eR, eG, eB, aLn) STYLE(line, 2)
+         DRAWSEGMENT(xs, yB, xe, yB) COLOURED(eR, eG, eB, aLn) STYLE(line, 2)
+         // Ligne médiane en tirets
+         DRAWSEGMENT(xs, yM, xe, yM) COLOURED(hR, hG, hB, aMd) STYLE(dottedline2, 1)
+         // Flèche et étincelle à la bougie de cassure
+         IF $bxD[i] = 1 THEN
+            DRAWARROWUP(xe, yA) COLOURED(upR, upG, upB)
+            DRAWPOINT(xe, yT, 5) COLOURED(upR, upG, upB, 60)
+            DRAWPOINT(xe, yT, 2) COLOURED(upR, upG, upB, 255)
+         ELSE
+            DRAWARROWDOWN(xe, yA) COLOURED(dnR, dnG, dnB)
+            DRAWPOINT(xe, yB, 5) COLOURED(dnR, dnG, dnB, 60)
+            DRAWPOINT(xe, yB, 2) COLOURED(dnR, dnG, dnB, 255)
+         ENDIF
+         // Durée du range (optionnelle), sur les 10 derniers ranges seulement
+         IF (showDur = 1) AND (i >= nBox - 10) THEN
+            xMid = ROUND((xs + xe) / 2)
+            DRAWTEXT("#bAge# bougies", xMid, yT + 5 * glB, SANSERIF, STANDARD, 8) COLOURED(hR, hG, hB, aLn)
+         ENDIF
+      NEXT
+   ENDIF
+
+   // ----- Module 1 : range en cours -----
+   IF (consOn = 1) AND (inBox = 1) THEN
+      aYM = (bTop + bBot) / 2
+      aUp = bTop + brkTol * atrV
+      aDn = bBot - brkTol * atrV
+      // Épaisseur de la lueur : 0,08 ATR au minimum, sinon 5 % de la hauteur du range
+      glA = MAX(0.08 * atrV, 0.05 * (bTop - bBot))
+      // Lueur de plus en plus intense à mesure que la compression dure
+      pulse = aHeat
+      aP0 = ROUND(12 + 18 * pulse)
+      aP1 = ROUND(25 + 30 * pulse)
+      aP2 = ROUND(50 + 50 * pulse)
+      aFa = fillA + 15
+      DRAWRECTANGLE(bStart, bTop, barindex, bBot) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aFa)
+      DRAWRECTANGLE(bStart, bTop + 3 * glA, barindex, bTop - 3 * glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP0)
+      DRAWRECTANGLE(bStart, bTop + 2 * glA, barindex, bTop - 2 * glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP1)
+      DRAWRECTANGLE(bStart, bTop + glA, barindex, bTop - glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP2)
+      DRAWRECTANGLE(bStart, bBot + 3 * glA, barindex, bBot - 3 * glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP0)
+      DRAWRECTANGLE(bStart, bBot + 2 * glA, barindex, bBot - 2 * glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP1)
+      DRAWRECTANGLE(bStart, bBot + glA, barindex, bBot - glA) COLOURED(aR, aG, aB, 0) FILLCOLOR(aR, aG, aB, aP2)
+      DRAWSEGMENT(bStart, bTop, barindex, bTop) COLOURED(aR, aG, aB, 255) STYLE(line, 2)
+      DRAWSEGMENT(bStart, bBot, barindex, bBot) COLOURED(aR, aG, aB, 255) STYLE(line, 2)
+      DRAWSEGMENT(bStart, aYM, barindex, aYM) COLOURED(aR, aG, aB, 190) STYLE(dottedline2, 1)
+      // Seuils de cassure en pointillés
+      DRAWSEGMENT(bStart, aUp, barindex, aUp) COLOURED(upR, upG, upB, 150) STYLE(dottedline, 1)
+      DRAWSEGMENT(bStart, aDn, barindex, aDn) COLOURED(dnR, dnG, dnB, 150) STYLE(dottedline, 1)
+      // Étiquette du range en cours
+      DRAWLABEL(bStart, bTop, "Range en cours : #aAge# bougies", flag, small) COLOURED(aTx, aTx, aTx) FILLCOLOR(aR, aG, aB, 220)
+   ENDIF
+ENDIF
+
+// Courbe invisible : le code ne trace que des dessins et le tableau.
+// Si une ligne de cours apparaît, désactiver la préférence Auto colours (Apparence).
+RETURN close COLOURED(0, 0, 0, 0) AS "Cours"
