@@ -1,6 +1,7 @@
-// =====================================================================
 // Ranges : consolidations et ouverture
+// =====================================================================
 // ProRealCode Studio (Studio Only), dessiné sur le graphique des prix
+// La première ligne donne son nom au code dans Studio.
 // Module 1 : consolidations détectées automatiquement (toute unité de temps)
 // Module 2 : range d'ouverture intraday, extensions 1x, 1,5x et 2x
 // Deux interrupteurs du tableau affichent ou masquent chaque module
@@ -334,9 +335,10 @@ ENDIF
 
 // =====================================================================
 // DESSINS (dernière bougie uniquement, à partir des tableaux $)
-// IsLastBarUpdate vaut 1 sur la dernière bougie, en temps réel comme
-// sur un instrument fermé. Si rien ne s'affiche, remplacer par IF 1 THEN
-// et baisser l'historique des ranges (par exemple 15).
+// IsLastBarUpdate vaut 1 sur la dernière bougie seulement (vérifié le
+// 18/12/2026 : une fois sur 2 999 bougies). Si rien ne s'affiche après Run,
+// relancer ProRealTime depuis IG : en session, Studio peut laisser un code
+// en attente (« still computing ») ; au chargement il le calcule (518 dessins).
 // =====================================================================
 IF IsLastBarUpdate THEN
 
