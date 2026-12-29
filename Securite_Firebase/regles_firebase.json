@@ -69,6 +69,30 @@
       ".read": true,
       ".write": true
     },
+    "keysquest": {
+      "joueurs": {
+        ".read": true,
+        ".write": true
+      },
+      "diagnostics": {
+        "$id": {
+          ".write": "!data.exists() && newData.exists()"
+        }
+      }
+    },
+    "riffquest": {
+      "joueurs": {
+        "$joueur": {
+          ".read": true,
+          ".write": true
+        }
+      },
+      "diagnostics": {
+        "$id": {
+          ".write": "!data.exists() && newData.exists()"
+        }
+      }
+    },
     "profil_psy": {
       "$personne": {
         ".write": true
