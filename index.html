@@ -6076,14 +6076,14 @@ function pontFreshness(hb) {
     + (hb.mirrors != null ? ' Miroirs ouverts sur MT5 : ' + hb.mirrors + '.' : ''));
   const t = (hb && hb.at) ? Date.parse(hb.at) : NaN;
   if (isNaN(t)) return { level: 'bad', bg: 'rgba(221,95,102,0.18)', fg: '#c0392b', txt: '⚠ Pont : aucun signal',
-    tip: "Aucun battement de cœur du pont IG. Soit il n'a jamais tourné avec cette version, soit il est arrêté depuis longtemps. Lance start_pont.bat sur le VPS." };
+    tip: "Aucun battement de cœur du pont IG. Soit il n'a jamais tourné avec cette version, soit il est arrêté depuis longtemps. Double-clique sur update.bat, dans le dossier Darwinex_Bridge_VPS du bureau du VPS : il le relance sans fenêtre." };
   const min = (Date.now() - t) / 60000;
   const quand = min < 1 ? "à l'instant" : (min < 60 ? 'il y a ' + Math.round(min) + ' min'
     : (min < 1440 ? 'il y a ' + Math.round(min / 60) + ' h' : 'il y a ' + Math.floor(min / 1440) + ' j'));
   if (min >= PONT_BAD_MIN) return { level: 'bad', bg: 'rgba(221,95,102,0.18)', fg: '#c0392b',
     txt: '⚠ Pont arrêté ' + quand,
     tip: 'PONT ARRÊTÉ : dernier signe de vie ' + quand + '. Tes trades IG ne sont PLUS répliqués sur Darwinex. '
-      + 'Relance start_pont.bat sur le VPS.' + det };
+      + 'Double-clique sur update.bat, dans le dossier Darwinex_Bridge_VPS du bureau du VPS : il le relance sans fenêtre.' + det };
   if (!hb.ok) return { level: 'bad', bg: 'rgba(221,95,102,0.18)', fg: '#c0392b', txt: '⚠ Pont en erreur',
     tip: 'Le pont bat encore (' + quand + ') mais signale une erreur.' + det };
   if (hb.mt5Connected === false) return { level: 'warn', bg: 'rgba(240,182,77,0.22)', fg: '#8a6d1f',
