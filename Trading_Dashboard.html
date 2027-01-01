@@ -19255,8 +19255,8 @@ function loadPositionsHistory() {
   return db.ref('stocks/screener/positionsHistory').once('value').then(snap => { positionsHistoryData = snap.val() || {}; }).catch(() => {});
 }
 // Journal d'ordres lu DES L'OUVERTURE (01/01/2027), plus seulement par l'onglet Actions : sans lui, une vente sortait a la
-// valeur de la veille au lieu du prix de vente, et le resultat des actions changeait selon les onglets deja visites
-// (-5 055 EUR ou -4 923 EUR le meme jour). Les taux BCE suivent sans bloquer l'affichage.
+// valeur de la veille au lieu du prix de vente, et le resultat des actions changeait selon les onglets deja visites.
+// Les taux BCE suivent sans bloquer l'affichage.
 function loadStockJournal() {
   if (typeof db === 'undefined') return Promise.resolve();
   scrLoadFxHist().then((neuf) => { if (neuf && tabRendered.total) { ttlRefreshDayMonth(); if (currentTab === 'total') renderTtlCockpit(); } })
