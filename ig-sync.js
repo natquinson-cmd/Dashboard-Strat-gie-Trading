@@ -234,10 +234,22 @@ function convertTransactions(txs) {
 }
 
 // ── Merge avec Firebase ──
+// Cle d'un trade = reference IG + heure et niveau d'OUVERTURE (01/01/2027). La reference seule ne suffit pas : un ordre qui
+// ferme plusieurs positions d'un coup leur donne la MEME reference, et seule la premiere etait gardee (six trades perdus).
 function tradeKey(t) {
-  if (t.ref) return t.ref;
+  if (t.ref) return t.openDate && t.openLevel ? t.ref + '|' + t.openDate + '|' + Number(t.openLevel).toFixed(2) : t.ref;
   const sym = t.symbol.trim().replace(/\s+/g, ' ').toLowerCase();
   return t.date + '|' + sym + '|' + t.gain.toFixed(2);
+}
+// Index et recherche : cle complete d'abord ; la reference seule ne sert que si l'un des deux n'a pas son heure d'ouverture.
+function tradeIndex(list) {
+  const ix = { cle: {}, ref: {} };
+  list.forEach(t => { ix.cle[tradeKey(t)] = t; if (t.ref && !ix.ref[t.ref]) ix.ref[t.ref] = t; });
+  return ix;
+}
+function tradeFind(ix, t) {
+  const r = t.ref ? ix.ref[t.ref] : null;
+  return ix.cle[tradeKey(t)] || (r && (tradeKey(t) === t.ref || tradeKey(r) === t.ref) ? r : undefined);
 }
 
 async function mergeWithFirebase(newData) {
@@ -264,20 +276,18 @@ async function mergeWithFirebase(newData) {
   }
 
   // Merge trades (détection doublons par ref/tradeKey, mise à jour date si changée)
-  const existingByKey = {};
-  existingTrades.forEach(t => { existingByKey[tradeKey(t)] = t; });
+  const index = tradeIndex(existingTrades);
 
   let newCount = 0, updatedCount = 0, dupCount = 0;
   for (const t of newData.trades) {
-    const key = tradeKey(t);
-    const existing = existingByKey[key];
+    const existing = tradeFind(index, t);
     if (existing) {
       // Mise à jour date d'ouverture si elle a changé
       if (existing.date !== t.date) { existing.date = t.date; updatedCount++; }
       else dupCount++;
     } else {
       existingTrades.push(t);
-      existingByKey[key] = t;
+      index.cle[tradeKey(t)] = t;
       newCount++;
     }
   }

@@ -10,7 +10,7 @@ identique a un clic sur le bouton "Synchroniser IG".
   2. lastDataUpdate      -> date de depart (avec 1 jour de marge)
   3. /history/transactions
   4. conversion          -> trades / dividendes / depots / frais
-  5. fusion              -> deduplication par reference IG
+  5. fusion              -> deduplication par reference IG + heure et niveau d'ouverture
   6. ecriture Firebase   -> trades, dividends, deposits, fees, lastDataUpdate
 
 Identifiants : dans ig_config.json a cote de ce script (JAMAIS dans le code,
@@ -199,11 +199,41 @@ def convert_ig_transactions(txs):
 
 
 def trade_key(t):
-    """Portage de tradeKey : la reference IG si elle existe, sinon date|symbole|gain."""
+    """Portage de tradeKey : reference IG + heure et niveau d'OUVERTURE, sinon date|symbole|gain.
+    La reference seule ne suffit pas (01/01/2027) : un ordre qui ferme plusieurs positions d'un coup leur donne la
+    MEME reference, et seule la premiere etait gardee (six trades perdus en novembre et decembre 2026)."""
     if t[3]:
-        return t[3]
+        return '%s|%s|%.2f' % (t[3], t[7], float(t[5])) if t[7] and t[5] else t[3]
     sym = re.sub(r'\s+', ' ', str(t[1]).strip()).lower()
     return '%s|%s|%.2f' % (t[0], sym, t[2])
+
+
+def merge_trades(trades, incoming):
+    """Ajoute a `trades` les trades absents. Renvoie (nouveaux, mis a jour, doublons). La reference seule ne sert a
+    rapprocher deux trades que si l'un des deux n'a pas son heure d'ouverture (vieux export)."""
+    by_key, by_ref = {}, {}
+    for t in trades:
+        by_key[trade_key(t)] = t
+        if t[3]:
+            by_ref.setdefault(t[3], t)
+    new_count = updated = dup = 0
+    for t in incoming:
+        k = trade_key(t)
+        cur = by_key.get(k)
+        if cur is None and t[3]:
+            r = by_ref.get(t[3])
+            if r is not None and (k == t[3] or trade_key(r) == t[3]):
+                cur = r
+        if cur is None:
+            trades.append(t)
+            by_key[k] = t
+            new_count += 1
+        elif cur[0] != t[0]:
+            cur[0] = t[0]
+            updated += 1
+        else:
+            dup += 1
+    return new_count, updated, dup
 
 
 # ------------------------------------------------------------ lecture Firebase
@@ -275,21 +305,7 @@ def run(cfg, db, full, dry):
     log('Existant : %d trades, %d dividendes, %d depots, %d frais.'
         % (len(trades), len(dividends), len(deposits), len(fees)))
 
-    existing = {trade_key(t): t for t in trades}
-    new_count = updated = dup = 0
-    for t in data['trades']:
-        k = trade_key(t)
-        cur = existing.get(k)
-        if cur is not None:
-            if cur[0] != t[0]:
-                cur[0] = t[0]
-                updated += 1
-            else:
-                dup += 1
-        else:
-            trades.append(t)
-            existing[k] = t
-            new_count += 1
+    new_count, updated, dup = merge_trades(trades, data['trades'])
     trades.sort(key=lambda t: (t[0] or ''), reverse=True)
 
     div_refs = {d.get('ref') for d in dividends}
