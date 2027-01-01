@@ -8876,8 +8876,13 @@ function aboMensuel(a) {
   return Number(a.montant) * f[1] * (a.devise === 'USD' ? ttlEurPerUsd() : 1);
 }
 function aboList() {
-  return Object.keys(ABOS || {}).map((id) => Object.assign({ id: id }, ABOS[id])).map((a) => Object.assign(a, { m: aboMensuel(a) }));
+  const L = Object.keys(ABOS || {}).map((id) => Object.assign({ id: id }, ABOS[id])).map((a) => Object.assign(a, { m: aboMensuel(a) }));
+  return L.map((a) => Object.assign(a, { eco: aboEco(a, L) }));
 }
+// economie mensuelle si l'abonnement est resilie (01/01/2027, demande du user) : son montant entier, sauf s'il a ete
+// remplace par une autre formule (remplacePar = id de la nouvelle ligne) : alors seulement la difference de prix.
+function aboRemplacant(a, L) { return a.remplacePar ? L.find((b) => b.id === a.remplacePar) || null : null; }
+function aboEco(a, L) { const r = aboRemplacant(a, L); return Math.max(0, (a.m || 0) - (r ? r.m || 0 : 0)); }
 function aboEur(v, dec) { return v == null ? '–' : v.toLocaleString('fr-FR', { minimumFractionDigits: dec == null ? 2 : dec, maximumFractionDigits: dec == null ? 2 : dec }) + ' €'; }
 function aboSave(id, obj) {
   const clean = {};
@@ -8921,7 +8926,7 @@ function aboForm(a, host) {
     if (o.statut === 'resilie' && !o.fin) o.fin = a.fin || aboYmAdd(aboYm(), 1);
     const id = a.id || (o.nom.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) + '-' + Date.now().toString(36));
     ABO_EDIT = null;
-    aboSave(id, Object.assign({ source: a.source, pauses: a.pauses }, o));
+    aboSave(id, Object.assign({ source: a.source, pauses: a.pauses, remplacePar: a.remplacePar }, o));
   };
   ko.onclick = () => { ABO_EDIT = null; renderAbosTab(); };
   // supprimer : seulement ici, a l'oppose d'Enregistrer, avec confirmation
@@ -8975,7 +8980,7 @@ function aboFinEff(a) { return a.fin || aboYmAdd(String(a.maj || '').slice(0, 7)
 function aboEcoMois(L, ym) {
   return L.reduce((x, a) => {
     if (!a.m || a.statut === 'piste') return x;
-    if (a.statut === 'resilie') return aboFinEff(a) <= ym ? x + a.m : x;
+    if (a.statut === 'resilie') return aboFinEff(a) <= ym ? x + a.eco : x;
     return aboEnPause(a, ym) ? x + a.m : x;
   }, 0);
 }
@@ -8984,7 +8989,7 @@ function aboEcoCumul(a, ym) {
   if (a.statut !== 'resilie' || !a.m) return 0;
   const f = aboFinEff(a).split('-').map(Number), c = ym.split('-').map(Number);
   const n = (c[0] * 12 + c[1]) - (f[0] * 12 + f[1]) + 1;
-  return n > 0 ? n * a.m : 0;
+  return n > 0 ? n * a.eco : 0;
 }
 // ── Pauses (14/10/2026, demande du user : « Audible en pause pour 3 mois, ajoute un bouton pour le faire moi-même ») :
 // a.pauses = { premier mois sans paiement 'YYYY-MM' : premier mois de reprise 'YYYY-MM' }. L'abonnement reste actif,
@@ -9047,7 +9052,7 @@ function renderAbosTab() {
   const mob = !!(typeof M_MQ !== 'undefined' && M_MQ.matches);
   const L = aboList(), act = L.filter((a) => a.statut !== 'resilie' && a.statut !== 'piste'), res = L.filter((a) => a.statut === 'resilie'), pistes = L.filter((a) => a.statut === 'piste');
   const ym0 = aboYm(), enPause = act.filter((a) => aboEnPause(a, ym0)), ecoPause = enPause.reduce((x, a) => x + (a.m || 0), 0);
-  const tm = act.reduce((x, a) => x + (aboEnPause(a, ym0) ? 0 : (a.m || 0)), 0), manq = act.filter((a) => a.m == null).length, eco = res.reduce((x, a) => x + (a.m || 0), 0);
+  const tm = act.reduce((x, a) => x + (aboEnPause(a, ym0) ? 0 : (a.m || 0)), 0), manq = act.filter((a) => a.m == null).length, eco = res.reduce((x, a) => x + a.eco, 0);
   // valeur totale des pauses en cours ou a venir (mois de pause x montant)
   const pauseTot = act.reduce((x, a) => { const p = a.m ? aboPauseProchaine(a, ym0) : null; return x + (p ? aboNbMois(p[0] > ym0 ? p[0] : ym0, p[1]) * a.m : 0); }, 0);
   const wrap = scrEl('div', { style: 'max-width:1400px' });
@@ -9073,8 +9078,8 @@ function renderAbosTab() {
   // economies : par mois, par an, deja gagne (cumul reel depuis chaque resiliation), detail par abonnement
   const MNC = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
   const moisTxt = (ym) => MNC[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4);
-  const ecoRes = res.filter((a) => a.m).map((a) => ({ a: a, f: aboFinEff(a), g: aboEcoCumul(a, cur) })).sort((x, y) => y.a.m - x.a.m);
-  const ecoCumul = ecoRes.reduce((x, r) => x + r.g, 0), ecoFutur = ecoRes.filter((r) => r.f > cur).reduce((x, r) => x + r.a.m, 0);
+  const ecoRes = res.filter((a) => a.eco > 0.005).map((a) => ({ a: a, r: aboRemplacant(a, L), f: aboFinEff(a), g: aboEcoCumul(a, cur) })).sort((x, y) => y.a.eco - x.a.eco);
+  const ecoCumul = ecoRes.reduce((x, r) => x + r.g, 0), ecoFutur = ecoRes.filter((r) => r.f > cur).reduce((x, r) => x + r.a.eco, 0);
   // pauses en cours ou a venir (lignes), et cumul de toutes les pauses deja vecues
   const ecoPz = act.filter((a) => a.m).map((a) => ({ a: a, p: aboPauseProchaine(a, cur), g: aboPauseCumul(a, cur) }));
   const pzLignes = ecoPz.filter((r) => r.p).sort((x, y) => y.a.m - x.a.m), pzCumul = ecoPz.reduce((x, r) => x + r.g, 0);
@@ -9090,9 +9095,9 @@ function renderAbosTab() {
       grosChiffre('Par an', aboEur(eco * 12 + pauseTot, 0), pauseTot > 0.005 ? 'dont ' + aboEur(pauseTot, 0) + ' grâce aux pauses' : 'si tu ne reprends rien'),
       grosChiffre('Déjà gagné', aboEur(ecoCumul + pzCumul, 0), premier && premier <= cur ? 'depuis ' + moisTxt(premier) : 'le compteur démarre le mois prochain')] })]
     .concat(ecoRes.map((r) => scrEl('div', { style: 'display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e3e8ee', kids: [
-      scrEl('span', { text: r.a.nom, style: 'flex:1 1 180px;min-width:0;font-weight:800;color:#22303f;font-size:0.84rem' }),
-      scrEl('span', { text: (r.f > cur ? 'à partir de ' : 'depuis ') + moisTxt(r.f), style: 'font-size:0.72rem;color:#5b6b7d;white-space:nowrap' }),
-      scrEl('span', { text: '−' + aboEur(r.a.m) + ' /mois · −' + aboEur(r.a.m * 12, 0) + ' /an', style: 'font-weight:800;color:#1d9e74;font-size:0.82rem;white-space:nowrap' }),
+      scrEl('span', { text: r.a.nom + (r.r ? ' → ' + r.r.nom : ''), style: 'flex:1 1 180px;min-width:0;font-weight:800;color:#22303f;font-size:0.84rem' }),
+      scrEl('span', { text: (r.r ? aboEur(r.a.m) + ' → ' + aboEur(r.r.m || 0) + ' · ' : '') + (r.f > cur ? 'à partir de ' : 'depuis ') + moisTxt(r.f), style: 'font-size:0.72rem;color:#5b6b7d;white-space:nowrap' }),
+      scrEl('span', { text: '−' + aboEur(r.a.eco) + ' /mois · −' + aboEur(r.a.eco * 12, 0) + ' /an', style: 'font-weight:800;color:#1d9e74;font-size:0.82rem;white-space:nowrap' }),
       r.g > 0 ? scrEl('span', { text: aboEur(r.g, 0) + ' déjà gagnés', style: 'font-size:0.72rem;color:#127a54;background:#ffffff;border:1px solid #1d9e74;border-radius:20px;padding:0 8px;white-space:nowrap' }) : null] })))
     .concat(pzLignes.map((r) => { const n = aboNbMois(r.p[0], r.p[1]); return scrEl('div', { style: 'display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid #e3e8ee', kids: [
       scrEl('span', { text: '⏸ ' + r.a.nom, style: 'flex:1 1 180px;min-width:0;font-weight:800;color:#22303f;font-size:0.84rem' }),
@@ -9253,7 +9258,7 @@ function renderAbosTab() {
     wrap.appendChild(scrEl('div', { style: 'background:#fff;border:1px solid #e3e8ee;border-radius:14px;overflow-x:auto', kids: [scrEl('table', { style: 'width:100%;border-collapse:collapse;font-size:0.84rem', kids: [
       scrEl('thead', { kids: [scrEl('tr', { style: 'background:#f6f8fb;color:#5b6b7d', kids: [th('Abonnement', 'nom'), th('Catégorie', 'categorie'), th('Pour qui', 'qui'), th('Prélèvement', 'jour'), th('Statut'), th('Par mois', 'mensuel', 'right'), th('Par an', null, 'right'), th('')] })] }), tbody] })] }));
   }
-  wrap.appendChild(scrEl('div', { style: 'font-size:0.7rem;color:#9aa7b4;margin-top:8px', text: '* montant en dollars converti au taux du jour. Les abonnements « à vérifier » comptent dans les totaux ; les résiliés n’y comptent plus et alimentent « Économisé ». La pause (crayon ✎ puis « Mettre en pause ») retire un abonnement quelques mois : il sort du total pendant la pause, compte comme une économie, puis revient tout seul. Données privées (base Firebase), modifiables ici.' }));
+  wrap.appendChild(scrEl('div', { style: 'font-size:0.7rem;color:#9aa7b4;margin-top:8px', text: '* montant en dollars converti au taux du jour. Les abonnements « à vérifier » comptent dans les totaux ; les résiliés n’y comptent plus et alimentent « Économisé » (pour un changement de formule, seulement la différence de prix). La pause (crayon ✎ puis « Mettre en pause ») retire un abonnement quelques mois : il sort du total pendant la pause, compte comme une économie, puis revient tout seul. Données privées (base Firebase), modifiables ici.' }));
   c.replaceChildren(wrap);
 }
 
