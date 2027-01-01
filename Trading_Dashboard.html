@@ -4613,6 +4613,25 @@ function ttlEurPerUsd() {
   if (typeof SCR_FX !== 'undefined' && SCR_FX && SCR_FX.EUR) return SCR_FX.EUR;
   return 1;
 }
+// EFFET DE CHANGE SUR LES ACTIONS (01/01/2027, demande du user : « tous les chiffres sont en euros, il faut calculer
+// l'effet de change »). Le resultat des actions est suivi en dollars puis converti au taux du JOUR, alors que les titres
+// ont ete payes a d'autres taux. Pour chaque ordre du journal : montant en USD x taux du jour, moins les euros reellement
+// verses (achat) ou recus (vente) ce jour-la. Taux de l'ordre : releve Revolut, ou fixing BCE pour un ordre en euros.
+// Deja compris dans le capital total, mais pas dans les plus-values affichees. pct = hausse du dollar depuis les achats.
+function ttlFxEffect(tx, fxNow) {
+  const l = (Array.isArray(tx) ? tx : Object.values(tx || {})).filter((t) => t && t.ticker && (t.type === 'BUY' || t.type === 'SELL'));
+  let eff = 0, achUsd = 0, achEur = 0, n = 0, partiel = false;
+  l.forEach((t) => {
+    const ru = scrTxRateUsd(t), eu = scrTxEurUsd(t), tot = Number(t.total) || 0;
+    if (!(ru > 0) || !(eu > 0)) { partiel = true; return; }
+    if (String(t.ccy || 'USD').toUpperCase() === 'EUR' && !SCR_FX_HIST) partiel = true;   // sans historique BCE, taux du jour : effet nul pour cet ordre
+    const usd = tot * ru, eur = usd / eu;
+    eff += (t.type === 'BUY' ? 1 : -1) * (usd * fxNow - eur);
+    if (t.type === 'BUY') { achUsd += usd; achEur += eur; }
+    n++;
+  });
+  return n ? { eff: eff, pct: achEur > 0 ? achUsd * fxNow / achEur - 1 : null, n: n, partiel: partiel } : null;
+}
 function ttlStockHist() {
   if (typeof SCR_HIST !== 'undefined' && SCR_HIST && SCR_HIST.length) return SCR_HIST;
   if (typeof positionsHistoryData !== 'undefined' && positionsHistoryData) return scrHistArray(positionsHistoryData);
@@ -8022,7 +8041,7 @@ function renderMobileHome() {
 }
 // VUE D'ENSEMBLE DE TRADING TOTAL (PC) : l'accueil mobile en largeur, memes chiffres (homeFigures).
 // Haut (#ttlCockpit) : capital + mini-courbe, aujourd'hui / mois. La carte « Position en cours » (statique,
-// [data-iglive="wide"]) suit. Bas (#ttlCockpitBas) : tuiles par poche (clic = onglet), actions du jour, collectes.
+// [data-iglive="wide"]) suit. Bas (#ttlCockpitBas) : tuiles par poche (clic = onglet), actions du jour, effet de change.
 function renderTtlCockpit() {
   const haut = document.getElementById('ttlCockpit'), bas = document.getElementById('ttlCockpitBas');
   if (!haut || !bas) return;
@@ -8076,21 +8095,25 @@ function renderTtlCockpit() {
   const k = H.kids;
   if (k && k.value != null) tuiles.push(tuile('Enfants', null, k.value, k.pnlPct != null ? P(k.pnlPct * 100) : null, k.pnlPct,
     'cagnotte ETF + Lendermarket, hors capital', null, () => mGo('trading', 'enfants')));
-  // actions du jour et etat des collectes (barre de sante)
+  // actions du jour et effet de change (remplace l'etat des collectes, deja affiche par la barre de sante ; 01/01/2027)
   const mv = H.movers, pc = (m) => m.t + ' ' + (m.c >= 0 ? '+' : '') + (m.c * 100).toFixed(1) + ' %';
   const moversCard = scrEl('div', { cls: 'ck-card', kids: [scrEl('div', { cls: 'ck-lbl', text: 'Actions du jour' }),
     mv.length >= 2 ? scrEl('div', { cls: 'ck-line', kids: [scrEl('span', { text: '▲ ' + pc(mv[0]), style: col(mv[0].c) }),
       scrEl('span', { text: '▼ ' + pc(mv[mv.length - 1]), style: col(mv[mv.length - 1].c) })] })
       : scrEl('div', { cls: 'ck-tnote', text: 'cours du jour pas encore disponibles' })] });
-  let items = [];
-  try { items = hbItems().filter((i) => i.level !== 'wait'); } catch (e) {}
-  const soucis = items.filter((i) => i.level === 'warn' || i.level === 'bad');
-  const sante = scrEl('div', { cls: 'ck-card', kids: [scrEl('div', { cls: 'ck-lbl', text: 'Données' }),
-    soucis.length ? scrEl('div', { cls: 'ck-line', kids: soucis.map((i) => scrEl('span', { text: '● ' + i.label, attrs: { title: i.tip },
-      style: 'color:' + (i.level === 'bad' ? 'var(--negative)' : '#d38a14') })) })
-      : scrEl('div', { cls: 'ck-line', kids: [scrEl('span', { text: items.length ? '✓ toutes les collectes à jour' : 'état des collectes en lecture…',
-        style: items.length ? 'color:var(--positive)' : 'color:var(--text-muted)' })] })] });
-  bas.replaceChildren(scrEl('div', { cls: 'ck-tiles', kids: tuiles }), scrEl('div', { cls: 'ck-bas', kids: [moversCard, sante] }));
+  let fxe = null;
+  try { fxe = ttlFxEffect(SCR_TX, A.fx); } catch (e) { console.warn('[trading total] effet de change', e); }
+  const dol = fxe && fxe.pct != null ? 'le dollar vaut ' + Math.abs(fxe.pct * 100).toFixed(1).replace('.', ',') + ' % de ' + (fxe.pct >= 0 ? 'plus' : 'moins') + ' qu’à tes achats' : '';
+  const change = scrEl('div', { cls: 'ck-card', attrs: { title: 'La page convertit le résultat des actions au taux du jour, alors que tu les as payées à d’autres taux. '
+      + 'Cet effet compare le taux du jour à celui de chaque achat et de chaque vente (relevé Revolut, ou taux BCE pour les ordres en euros). '
+      + 'Il est déjà dans le capital total, mais pas dans les plus-values affichées.' }, kids: [
+    scrEl('div', { cls: 'ck-lbl', text: 'Effet de change sur les actions' }),
+    fxe ? scrEl('div', { cls: 'ck-line', style: 'align-items:baseline', kids: [
+      scrEl('span', { text: S(fxe.eff), style: col(fxe.eff) }),
+      scrEl('span', { cls: 'ck-tnote', style: 'margin-top:0;font-weight:400', text: dol + ' · actions, change compris : ' + S(A.stkPnl + fxe.eff)
+        + (fxe.partiel ? ' · partiel, taux BCE indisponible' : '') })] })
+      : scrEl('div', { cls: 'ck-tnote', text: SCR_TX_ERR ? 'journal d’ordres illisible : ' + SCR_TX_ERR : 'aucun ordre dans le journal' })] });
+  bas.replaceChildren(scrEl('div', { cls: 'ck-tiles', kids: tuiles }), scrEl('div', { cls: 'ck-bas', kids: [moversCard, change] }));
 }
 const tabRendered = { real: false, fixed: false, reinvest: false };
 
@@ -13553,6 +13576,7 @@ function scrValuationSummary(pos) {
 }
 // Revenus de dividendes estimes (a partir du rendement reel, avant fiscalite). Granularite ANNUELLE + moyenne
 // mensuelle ; le detail mois par mois (verse/estime facon SWS) demande le calendrier de dividendes cote VPS.
+let SCR_TX_ERR = '';   // raison si le journal n'a pas pu etre lu a l'ouverture (affichee par la case Effet de change)
 let SCR_TX = null;   // journal de transactions (stocks/screener/transactions), alimente par le releve Revolut
 // PLUS-VALUES REALISEES : cout moyen pondere, net de frais.
 // Le champ `total` du releve Revolut est deja NET (frais ajoutes a l'achat, deduits a la vente), donc le
@@ -19230,6 +19254,16 @@ function loadPositionsHistory() {
   if (typeof db === 'undefined') return Promise.resolve();
   return db.ref('stocks/screener/positionsHistory').once('value').then(snap => { positionsHistoryData = snap.val() || {}; }).catch(() => {});
 }
+// Journal d'ordres lu DES L'OUVERTURE (01/01/2027), plus seulement par l'onglet Actions : sans lui, une vente sortait a la
+// valeur de la veille au lieu du prix de vente, et le resultat des actions changeait selon les onglets deja visites
+// (-5 055 EUR ou -4 923 EUR le meme jour). Les taux BCE suivent sans bloquer l'affichage.
+function loadStockJournal() {
+  if (typeof db === 'undefined') return Promise.resolve();
+  scrLoadFxHist().then((neuf) => { if (neuf && tabRendered.total) { ttlRefreshDayMonth(); if (currentTab === 'total') renderTtlCockpit(); } })
+    .catch((e) => console.warn('scrLoadFxHist :', e));
+  return db.ref('stocks/screener/transactions').once('value').then((s) => { SCR_TX = s.val() || null; SCR_TX_ERR = ''; })
+    .catch((e) => { SCR_TX_ERR = (e && e.message) || String(e); console.warn('journal des ordres :', e); });
+}
 // Ligne "Revolut" du Portfolio = valeur TOTALE du Portefeuille d'actions (positions), snapshot mensuel comme Trading Auto.
 // Les mois avant le début de l'enregistrement (ETF seul) sont PRÉSERVÉS ; aucune reconstruction du passé.
 function syncRevolutFromPositions() {
@@ -19361,6 +19395,7 @@ return Promise.all([
   loadDarwinexFromFirebase(),
   loadDarwinexDailyFromFirebase(),
   loadPositionsHistory(),
+  loadStockJournal(),
   loadDataTimestamp(),
   fetchUsdEurRate(),
   // Charger l'historique CHF AVANT de fetch le live (sinon le save du live
